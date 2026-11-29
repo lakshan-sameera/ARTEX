@@ -155,3 +155,67 @@ func TestRestoreSpendCountsTowardCap(t *testing.T) {
 	var none *BudgetLedger
 	none.RestoreSpend(Spend{Tokens: 1, Turns: 1})
 }
+
+func TestTryExtendGrowsAndStopsAtCeiling(t *testing.T) {
+	// Soft cap 100/10, increment = soft, hard ceiling 250/25 (not an exact multiple).
+	l := NewBudgetLedger(NewBudget(100, 10), NewBudget(0, 0))
+	l.EnableAdaptive(NewBudget(100, 10), NewBudget(250, 25))
+	want := []Budget{{200, 20}, {250, 25}} // grows, then clamps to the ceiling
+	for i, w := range want {
+		if !l.TryExtend(l.SoftTask()) {
+			t.Fatalf("extend %d: want true", i+1)
+		}
+		if got := l.State().Task; got != w {
+			t.Fatalf("after extend %d: task=%+v, want %+v", i+1, got, w)
+		}
+	}
+	// At the ceiling in both dimensions: no further growth.
+	if l.TryExtend(l.SoftTask()) {
+		t.Fatalf("extend past ceiling: want false, task=%+v", l.State().Task)
+	}
+	if got := l.State().Task; got != (Budget{250, 25}) {
+		t.Fatalf("task moved past ceiling: %+v", got)
+	}
+}
+
+func TestTryExtendOffWithoutAdaptive(t *testing.T) {
+	l := NewBudgetLedger(NewBudget(100, 10), NewBudget(0, 0)) // EnableAdaptive NOT called
+	if l.Adaptive() || l.TryExtend(NewBudget(100, 10)) {
+		t.Fatalf("adaptive off: TryExtend must return false and not grow")
+	}
+	if got := l.State().Task; got != (Budget{100, 10}) {
+		t.Fatalf("task changed while adaptive off: %+v", got)
+	}
+}
+
+func TestProgressSinceOnlyOnRise(t *testing.T) {
+	l := NewBudgetLedger(NewBudget(100, 10), NewBudget(0, 0))
+	for _, c := range []struct {
+		count int64
+		want  bool
+	}{{0, false}, {2, true}, {2, false}, {5, true}, {3, false}, {6, true}} {
+		if got := l.ProgressSince(c.count); got != c.want {
+			t.Fatalf("ProgressSince(%d) = %v, want %v", c.count, got, c.want)
+		}
+	}
+}
+
+func TestAdaptiveFromEnvCeilingDefaultsTo4x(t *testing.T) {
+	// Disabled by default: hardTask mirrors soft, enabled=false.
+	t.Setenv("ARTEX_ADAPTIVE_BUDGET", "")
+	if en, hard := AdaptiveFromEnv(NewBudget(100, 10)); en || hard != (Budget{100, 10}) {
+		t.Fatalf("disabled: en=%v hard=%+v", en, hard)
+	}
+	// Enabled, ceiling unset -> 4x the soft cap per dimension.
+	t.Setenv("ARTEX_ADAPTIVE_BUDGET", "true")
+	t.Setenv("ARTEX_TASK_BUDGET_MAX_TOKENS", "")
+	t.Setenv("ARTEX_TASK_BUDGET_MAX_TURNS", "")
+	if en, hard := AdaptiveFromEnv(NewBudget(100, 10)); !en || hard != (Budget{400, 40}) {
+		t.Fatalf("4x default: en=%v hard=%+v, want {400 40}", en, hard)
+	}
+	// Explicit ceiling wins; an unlimited soft dimension stays unlimited.
+	t.Setenv("ARTEX_TASK_BUDGET_MAX_TOKENS", "999")
+	if _, hard := AdaptiveFromEnv(NewBudget(100, 0)); hard.Tokens != 999 || hard.Turns != Unlimited {
+		t.Fatalf("explicit/unlimited: hard=%+v", hard)
+	}
+}

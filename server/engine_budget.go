@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 )
 
@@ -17,7 +18,16 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 	if v, ok := e.budgets.Load(taskID); ok {
 		return v.(*agent.BudgetLedger)
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	task, intent := agent.BudgetsFromEnv()
+	created := agent.NewBudgetLedger(task, intent)
+	// Adaptive soft-backstop (#3), off unless ARTEX_ADAPTIVE_BUDGET is set: the
+	// soft task cap becomes a backstop that budgetStop may extend toward the hard
+	// ceiling while the task stays productive. A nil ledger means no budget at all.
+	if created != nil {
+		if enabled, hard := agent.AdaptiveFromEnv(task); enabled {
+			created.EnableAdaptive(task, hard)
+		}
+	}
 	e.seedBudget(taskID, created)
 	v, loaded := e.budgets.LoadOrStore(taskID, created)
 	if loaded {
@@ -62,6 +72,32 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 	log.Printf("[budget] task %s planner round: %s", t.ID, st.Line())
 	if st.Dispatch {
 		return false
+	}
+	// Adaptive soft-backstop (#3): the soft cap is reached. Before forcing wrap-up,
+	// if the task is still productive (a new finding since the last check) and not
+	// circling, extend the task cap by one soft increment toward the hard ceiling
+	// and keep going. Circling, no new findings, or the hard ceiling reached all
+	// fall through to the unchanged forced-wrap-up path below. Off unless adaptive.
+	if l.Adaptive() {
+		findingNodes, _ := t.Store.ListByKind(db.KindFinding, 1000)
+		intentNodes, _ := t.Store.ListByKind(db.KindIntent, 300)
+		var done []*db.Node
+		for _, n := range intentNodes {
+			switch n.State {
+			case "done", "blocked", "exhausted":
+				done = append(done, n)
+			}
+		}
+		circling := agent.HasStagnation(done, findingNodes)
+		progressing := l.ProgressSince(int64(len(findingNodes)))
+		if !circling && progressing && l.TryExtend(l.SoftTask()) {
+			st = l.State()
+			log.Printf("[budget] task %s soft backstop reached but task is productive (findings=%d) and not circling; extending task budget to %s (hard ceiling %s)",
+				t.ID, len(findingNodes), st.Task, l.HardTask())
+			if st.Dispatch {
+				return false
+			}
+		}
 	}
 	if l.BeginWrapup() {
 		log.Printf("[budget] task %s cannot afford another worker (estimate %d tokens / %d turns), forced wrap-up",

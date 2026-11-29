@@ -46,6 +46,12 @@ func normalizeDirection(summary string) string {
 // (finished intents, findings) so it is unit-testable without a store.
 const stagnationMinRepeats = 3
 
+// HasStagnation reports whether any finished direction is circling: repeated
+// stagnationMinRepeats times with no new finding since its first attempt. A thin
+// exported wrapper over detectStagnation for the adaptive budget backstop
+// (server-side); detectStagnation's logic is unchanged.
+func HasStagnation(done, findings []*db.Node) bool { return len(detectStagnation(done, findings)) > 0 }
+
 func detectStagnation(done, findings []*db.Node) []map[string]any {
 	type dir struct {
 		firstID int64

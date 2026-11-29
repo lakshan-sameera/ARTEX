@@ -48,6 +48,18 @@ func budgetCap(n int64) int64 {
 	return n
 }
 
+// String renders a budget's caps for logs: "tokens N, turns M", with an
+// unbounded dimension shown as "unlimited".
+func (b Budget) String() string {
+	dim := func(v int64) string {
+		if v == Unlimited {
+			return "unlimited"
+		}
+		return strconv.FormatInt(v, 10)
+	}
+	return fmt.Sprintf("tokens %s, turns %s", dim(b.Tokens), dim(b.Turns))
+}
+
 // EffectiveBudget is the hierarchical calculator: per dimension, a child never
 // gets more than its parent has left.
 func EffectiveBudget(own, parentRemaining Budget) Budget {
@@ -92,6 +104,48 @@ func BudgetsFromEnv() (task, intent Budget) {
 		NewBudget(env("ARTEX_INTENT_BUDGET_TOKENS"), env("ARTEX_INTENT_BUDGET_TURNS"))
 }
 
+// AdaptiveFromEnv reports whether the adaptive soft-backstop is enabled
+// (ARTEX_ADAPTIVE_BUDGET = "1"/"true"), and returns the hard task ceiling for a
+// given soft task budget. The ceiling comes from ARTEX_TASK_BUDGET_MAX_TOKENS /
+// ARTEX_TASK_BUDGET_MAX_TURNS when set (>0); otherwise it defaults to 4x the soft
+// cap per dimension. An Unlimited soft dimension stays Unlimited (no ceiling).
+// When disabled, hardTask equals softTask so callers that ignore enabled are safe.
+func AdaptiveFromEnv(softTask Budget) (enabled bool, hardTask Budget) {
+	if !envBool("ARTEX_ADAPTIVE_BUDGET") {
+		return false, softTask
+	}
+	env := func(k string) int64 {
+		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
+		return n
+	}
+	return true, Budget{
+		Tokens: hardCeiling(softTask.Tokens, env("ARTEX_TASK_BUDGET_MAX_TOKENS")),
+		Turns:  hardCeiling(softTask.Turns, env("ARTEX_TASK_BUDGET_MAX_TURNS")),
+	}
+}
+
+// hardCeiling resolves one dimension's hard ceiling: the configured value when
+// positive (never below the soft cap), else 4x the soft cap. Unlimited soft stays
+// Unlimited.
+func hardCeiling(soft, configured int64) int64 {
+	if soft == Unlimited {
+		return Unlimited
+	}
+	if configured > 0 {
+		return max(configured, soft)
+	}
+	return soft * 4
+}
+
+// envBool reads a boolean env flag: "1" or "true" (case-insensitive) enable it.
+func envBool(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true":
+		return true
+	}
+	return false
+}
+
 // BudgetLedger meters one task. The total is restored from llm_usage when the
 // ledger is created, including after a restart. Per-worker averages are not.
 type BudgetLedger struct {
@@ -101,6 +155,17 @@ type BudgetLedger struct {
 	workerRuns   int64
 	workerSpent  Spend
 	wrapup       bool // the forced wrap-up has started
+
+	// Adaptive soft-backstop (#3): off unless EnableAdaptive is called. When on,
+	// the soft task cap (task) is a backstop the engine may grow toward hardTask
+	// one softTask increment at a time, but only while the task keeps producing
+	// findings and is not circling. Default behavior (adaptive==false) is
+	// byte-for-byte unchanged.
+	adaptive             bool
+	softTask             Budget // original soft cap; also the per-extension increment
+	hardTask             Budget // ceiling the task cap may grow to
+	extensions           int    // how many times the cap has been extended
+	lastProgressFindings int64  // finding-count high-water mark for ProgressSince
 }
 
 // NewBudgetLedger returns nil when no budget is set: callers then change nothing.
@@ -167,6 +232,94 @@ func (l *BudgetLedger) BeginWrapup() bool {
 	first := !l.wrapup
 	l.wrapup = true
 	return first
+}
+
+// EnableAdaptive turns on the soft-backstop and records the soft cap (the
+// per-extension increment) and the hard ceiling. NewBudgetLedger's signature is
+// unchanged; the engine calls this when ARTEX_ADAPTIVE_BUDGET is set.
+func (l *BudgetLedger) EnableAdaptive(soft, hard Budget) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.adaptive = true
+	l.softTask = soft
+	l.hardTask = hard
+}
+
+// Adaptive reports whether the soft-backstop is enabled for this task.
+func (l *BudgetLedger) Adaptive() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.adaptive
+}
+
+// SoftTask is the original soft cap (also the extension increment).
+func (l *BudgetLedger) SoftTask() Budget {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.softTask
+}
+
+// HardTask is the ceiling the task cap may grow to.
+func (l *BudgetLedger) HardTask() Budget {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.hardTask
+}
+
+// TryExtend grows the task cap by increment, capped at the hard ceiling. Per
+// dimension the new cap is min(task+increment, hardTask), never below the current
+// cap, honoring Unlimited (an Unlimited cap or a non-positive/Unlimited increment
+// leaves that dimension unchanged). It returns true and records an extension when
+// either dimension actually grew; false when adaptive is off or the ceiling is
+// already reached in every growable dimension.
+func (l *BudgetLedger) TryExtend(increment Budget) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.adaptive {
+		return false
+	}
+	nt := extendDim(l.task.Tokens, increment.Tokens, l.hardTask.Tokens)
+	nu := extendDim(l.task.Turns, increment.Turns, l.hardTask.Turns)
+	if nt <= l.task.Tokens && nu <= l.task.Turns {
+		return false
+	}
+	l.task = Budget{nt, nu}
+	l.extensions++
+	return true
+}
+
+// extendDim returns the grown cap for one dimension: min(cur+inc, ceiling), never
+// below cur. Unlimited cur stays Unlimited; a non-positive or Unlimited increment
+// means "no finite step here" and leaves cur unchanged.
+func extendDim(cur, inc, ceiling int64) int64 {
+	if cur == Unlimited {
+		return Unlimited
+	}
+	if inc <= 0 || inc == Unlimited {
+		return cur
+	}
+	grown := cur + inc
+	if grown < cur { // overflow -> treat as unbounded growth, still clamped below
+		grown = Unlimited
+	}
+	if ceiling != Unlimited && grown > ceiling {
+		grown = ceiling
+	}
+	if grown < cur {
+		return cur
+	}
+	return grown
+}
+
+// ProgressSince reports whether findingCount has risen since the last call,
+// updating the stored high-water mark. The adaptive backstop uses it to tell a
+// task that is still landing findings from one that is grinding.
+func (l *BudgetLedger) ProgressSince(findingCount int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	progressing := findingCount > l.lastProgressFindings
+	l.lastProgressFindings = findingCount
+	return progressing
 }
 
 // Line is the one-line remaining budget shown to the planner and logged.
