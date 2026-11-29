@@ -698,6 +698,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// first-class binary-free recon (#4): CT-log subdomain enum + TCP connect
+		// port scan, upserting straight into the asset store + task scope.
+		t.reconSubdomains(),
+		t.reconPortScan(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
