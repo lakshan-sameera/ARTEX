@@ -558,6 +558,13 @@ func (d *DB) ClearRunEndReason(id int64) error {
 // deadline (= now + timeoutSeconds). Idempotent: only stamps when first_run_at is
 // still NULL, so restarts / re-entries keep the original clock. timeoutSeconds<=0
 // leaves deadline_at NULL (no limit). Returns the resulting deadline (nil = unlimited/unchanged).
+// SetTaskDeadline sets a task's deadline_at to the given unix time (adaptive
+// timeout backstop).
+func (d *DB) SetTaskDeadline(id int64, deadlineUnix int64) error {
+	_, err := d.Exec(`UPDATE tasks SET deadline_at = to_timestamp($2) WHERE id = $1`, id, deadlineUnix)
+	return err
+}
+
 func (d *DB) StampFirstRun(id int64, timeoutSeconds int) (*time.Time, error) {
 	var deadline *time.Time
 	err := d.QueryRow(`

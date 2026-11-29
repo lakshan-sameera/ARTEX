@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -159,6 +161,88 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, Final: final})
 }
 
+// ---------- adaptive timeout (soft backstop, companion to #3) ----------
+
+// timeoutExtState tracks adaptive-timeout extensions for one task. Only the
+// task's single deadlineCoordinator goroutine touches it, so it needs no lock.
+type timeoutExtState struct {
+	extensions   int
+	lastFindings int
+}
+
+// adaptiveTimeoutEnabled reports whether the wall-clock task timeout is a soft
+// backstop (default OFF, mirroring ARTEX_ADAPTIVE_BUDGET).
+func adaptiveTimeoutEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_ADAPTIVE_TIMEOUT"))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// adaptiveTimeoutHardSeconds is the ceiling (total seconds from first run) a
+// task's deadline may reach. ARTEX_TASK_TIMEOUT_MAX_SECONDS overrides it when
+// larger than the soft timeout; otherwise 4x the soft timeout.
+func adaptiveTimeoutHardSeconds(soft int) int64 {
+	if soft <= 0 {
+		return 0
+	}
+	if v := strings.TrimSpace(os.Getenv("ARTEX_TASK_TIMEOUT_MAX_SECONDS")); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > int64(soft) {
+			return n
+		}
+	}
+	return int64(soft) * 4
+}
+
+// tryExtendTimeout is the adaptive-timeout soft backstop. Called when a task
+// reaches its wall-clock deadline: if enabled, and the task is productive (new
+// findings since the last window) and not circling and still under the hard
+// ceiling, it pushes the deadline forward by one soft window and returns true
+// (keep running). Otherwise false (settle as timeout).
+func (e *Engine) tryExtendTimeout(t *Task, curDeadline int64) bool {
+	if !adaptiveTimeoutEnabled() {
+		return false
+	}
+	soft := t.TimeoutSeconds
+	if soft <= 0 {
+		return false
+	}
+	snap := t.lifecycleSnapshot()
+	first := snap.FirstRunAt
+	if first <= 0 {
+		return false
+	}
+	hardUnix := first + adaptiveTimeoutHardSeconds(soft)
+	if curDeadline >= hardUnix {
+		log.Printf("[timeout] task %s at hard ceiling; settling as timeout", t.ID)
+		return false
+	}
+	findings, circling := e.taskProductiveNotCircling(t)
+	if circling {
+		return false
+	}
+	v, _ := e.timeoutExts.LoadOrStore(t.ID, &timeoutExtState{lastFindings: -1})
+	ext := v.(*timeoutExtState)
+	if ext.lastFindings >= 0 && findings <= ext.lastFindings {
+		return false // no new findings since the last window -> not productive
+	}
+	ext.lastFindings = findings
+	newDeadline := curDeadline + int64(soft)
+	if newDeadline > hardUnix {
+		newDeadline = hardUnix
+	}
+	if err := e.m.SetTaskDeadline(t.ID, newDeadline); err != nil {
+		log.Printf("[timeout] task %s: could not extend deadline: %v", t.ID, err)
+		return false
+	}
+	e.deadline.Store(t.ID, newDeadline)
+	ext.extensions++
+	log.Printf("[timeout] task %s productive (findings=%d) and not circling at deadline; extended by %ds to %s (hard ceiling %s, extension #%d)",
+		t.ID, findings, soft, time.Unix(newDeadline, 0).Format(time.RFC3339), time.Unix(hardUnix, 0).Format(time.RFC3339), ext.extensions)
+	return true
+}
+
 // ---------- coordinator ----------
 
 // startDeadlineCoordinator launches the per-task deadline timer once (idempotent).
@@ -213,6 +297,9 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			if sleepCtx(ctx, nap) {
 				return
 			}
+			continue
+		}
+		if e.tryExtendTimeout(t, dl) {
 			continue
 		}
 		e.settleTask(ctx, t, false)

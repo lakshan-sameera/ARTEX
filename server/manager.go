@@ -1627,6 +1627,26 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 	return dlUnix, nil
 }
 
+// SetTaskDeadline overwrites a task's wall-clock deadline_at (unix seconds).
+// Used by the adaptive-timeout backstop to push the deadline forward.
+func (m *Manager) SetTaskDeadline(id string, deadlineUnix int64) error {
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	if err := m.pg.SetTaskDeadline(n, deadlineUnix); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.DeadlineAt = deadlineUnix
+		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
 // SetTaskStatusGuarded sets a TERMINAL status only if the task isn't already terminal
 // (resolves the completed↔timeout race — first terminal writer wins). Reflects the
 // won status on the live handle. won=false means another terminal already stuck.

@@ -107,6 +107,22 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 	return true
 }
 
+// taskProductiveNotCircling reports the task's current finding count and whether
+// it is circling — the same signal the adaptive budget uses. Shared by the
+// adaptive-timeout backstop.
+func (e *Engine) taskProductiveNotCircling(t *Task) (findings int, circling bool) {
+	findingNodes, _ := t.Store.ListByKind(db.KindFinding, 1000)
+	intentNodes, _ := t.Store.ListByKind(db.KindIntent, 300)
+	var done []*db.Node
+	for _, n := range intentNodes {
+		switch n.State {
+		case "done", "blocked", "exhausted":
+			done = append(done, n)
+		}
+	}
+	return len(findingNodes), agent.HasStagnation(done, findingNodes)
+}
+
 // budgetRoundCtx attaches a planner round's budget (the one-line remaining
 // budget, the wrap-up flag) and meters the round's own calls into the task.
 func (e *Engine) budgetRoundCtx(ctx context.Context, t *Task, wrapup bool) context.Context {
