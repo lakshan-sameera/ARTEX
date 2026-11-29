@@ -1256,6 +1256,10 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_evidence_version BIGINT NOT
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS poe_level SMALLINT NOT NULL DEFAULT 0;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'unverified';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_note TEXT NOT NULL DEFAULT '';
+-- evidence_quotes: JSON array of the exact response-body lines the reporter cited as
+-- proof (S1). Persisted so the active auto-verifier (#2) can re-run the PoC and confirm
+-- the markers still reproduce. '' / '[]' = none recorded.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS evidence_quotes TEXT NOT NULL DEFAULT '';
 -- Reporter-supplied reasoning, both optional (empty = not given): counterevidence is what was
 -- tested and did not work; confidence_rationale is why the conclusion holds.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS counterevidence TEXT NOT NULL DEFAULT '';

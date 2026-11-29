@@ -97,6 +97,10 @@ type Engine struct {
 	m        *Manager
 	debounce time.Duration
 
+	// autoVerify, set by the server, re-runs a finished task's unverified findings'
+	// PoCs (active auto-verifier #2). nil = disabled.
+	autoVerify func(taskID string)
+
 	bc *Broadcaster // live activity pub/sub (SSE)
 
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
@@ -797,6 +801,19 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 // Ready() / the llm_configured indicator). Called once at startup.
 func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
 
+// SetAutoVerifier wires the active auto-verifier (#2), fired once per task end to
+// re-run unverified findings' PoCs. Called once at startup; nil disables it.
+func (e *Engine) SetAutoVerifier(fn func(taskID string)) { e.autoVerify = fn }
+
+// fireAutoVerify kicks the auto-verifier for a task that just reached a terminal
+// state. It is cheap and idempotent (the verifier dedups per task), so calling it
+// from each terminal transition is safe.
+func (e *Engine) fireAutoVerify(taskID string) {
+	if e.autoVerify != nil {
+		e.autoVerify(taskID)
+	}
+}
+
 // SetAgentResolver installs a per-task planner/worker resolver (wired by the server).
 // Called once at startup before any task loop runs, so no lock is needed on reads.
 func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
@@ -983,6 +1000,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				} else if won {
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text",
 						Summary: "All goals have been met, the direct-injected intents have finished executing, and the task is over"})
+					e.fireAutoVerify(t.ID) // active auto-verifier (#2)
 				}
 			}
 			return // the goalless branch never enters planner.Plan
@@ -1040,6 +1058,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
 			e.cancelExec(t.ID, agent.AbortGoalMet)
+			e.fireAutoVerify(t.ID) // active auto-verifier (#2): re-run unverified findings' PoCs
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}

@@ -498,6 +498,14 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
+			// Persist the evidence quotes so the active auto-verifier (#2) can re-run the
+			// PoC and confirm these markers later. Non-fatal: the passive gate above
+			// already used them; a storage hiccup must not fail the report write.
+			if quotesJSON, mErr := json.Marshal(a.EvidenceQuotes); mErr == nil {
+				if err := s.m.pg.SetFindingEvidenceQuotes(findingID, string(quotesJSON)); err != nil {
+					log.Printf("[verify] finding %d: could not persist evidence_quotes: %v", findingID, err)
+				}
+			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)

@@ -59,6 +59,11 @@ type Server struct {
 	execPriv  ExecPrivilege   // identity agent processes run under; zero keeps the server's own
 	isolation IsolationStatus // result of the startup isolation self-test (isolation.go); zero when not run
 
+	// autoVerified dedups the active auto-verifier (#2) to one run per task end
+	// (taskID -> true), so the several terminal transitions of one task end do not
+	// each kick off a re-verification pass.
+	autoVerified sync.Map
+
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
 	// pwdVersion is auth.password_version, a counter. Zero means no password
@@ -230,6 +235,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		defer s.cfgMu.Unlock()
 		return s.llmOn
 	})
+	// Active auto-verifier (#2): when a task ends, re-run its unverified findings'
+	// bound PoCs through the recording proxy and promote the ones whose evidence
+	// markers still reproduce. Env-gated (ARTEX_AUTO_VERIFY, default on).
+	s.engine.SetAutoVerifier(s.autoVerifyTaskFindings)
 	// Wire DB-stored prompt templates into the agents (new design plan §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {

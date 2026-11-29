@@ -281,6 +281,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	default:
 		log.Printf("[deadline] task %s was already terminal when settling, keeping the original state", t.ID)
 	}
+	e.fireAutoVerify(t.ID) // active auto-verifier (#2): re-run unverified findings' PoCs once at task end
 }
 
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
