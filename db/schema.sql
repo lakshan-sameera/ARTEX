@@ -1268,6 +1268,9 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL
 -- Separate from status so a finding can be confirmed and submitted at once; RSI
 -- lessons still read status. Server whitelist, no CHECK (same as status).
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_vector TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_score DOUBLE PRECISION NOT NULL DEFAULT 0;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cwe TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (

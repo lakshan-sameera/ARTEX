@@ -36,6 +36,25 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 }
 
+// classificationBullets renders CVSS vector/score and CWE lines when the
+// reporter assigned them (enhancement #6). Empty when none set.
+func classificationBullets(f *db.DBFinding) string {
+	var b strings.Builder
+	v := strings.TrimSpace(f.CVSSVector)
+	switch {
+	case v != "" && f.CVSSScore > 0:
+		fmt.Fprintf(&b, "- **CVSS**: %g (%s)\n", f.CVSSScore, v)
+	case v != "":
+		fmt.Fprintf(&b, "- **CVSS**: %s\n", v)
+	case f.CVSSScore > 0:
+		fmt.Fprintf(&b, "- **CVSS**: %g\n", f.CVSSScore)
+	}
+	if c := strings.TrimSpace(f.CWE); c != "" {
+		fmt.Fprintf(&b, "- **CWE**: %s\n", c)
+	}
+	return b.String()
+}
+
 // FindingsMarkdown combines a batch of findings into a summary report (summary + grouped by severity,
 // each entry with class/status/owning task/evidence/detailed report).
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
@@ -80,6 +99,7 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
 		q := qualityFromDBFinding(f)
 		b.WriteString(qualityBullets(q, false))
+		b.WriteString(classificationBullets(f))
 		if s := strings.TrimSpace(f.Summary); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
@@ -111,6 +131,7 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	fmt.Fprintf(&b, "- **Generated at**: %s\n", generatedAt.Format("2006-01-02 15:04:05"))
 	q := qualityFromDBFinding(f)
 	b.WriteString(qualityBullets(q, false))
+	b.WriteString(classificationBullets(f))
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		fmt.Fprintf(&b, "## Summary\n\n%s\n\n", s)
 	}
@@ -207,13 +228,16 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "CVSS Score", "CVSS Vector", "CWE", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
 			csvCell(findingTitle(f)),
 			csvCell(f.VulnClass),
 			csvCell(nz(f.Severity, "info")),
+			csvCell(cvssScoreCell(f.CVSSScore)),
+			csvCell(f.CVSSVector),
+			csvCell(f.CWE),
 			csvCell(nz(f.Status, "pending")),
 			csvCell(nz(f.ReportState, "none")),
 			csvCell(f.TaskDescription),
@@ -239,6 +263,13 @@ func csvCell(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+func cvssScoreCell(score float64) string {
+	if score <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%g", score)
 }
 
 func findingTrafficIDs(f *db.DBFinding) string {

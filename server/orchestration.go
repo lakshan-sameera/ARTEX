@@ -456,6 +456,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"cvss_vector":      strParam("CVSS v3.1 base vector string, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H. Derive it from the confirmed impact."),
+			"cvss_score":       map[string]any{"type": "number", "description": "CVSS v3.1 base score 0.0-10.0 matching the vector and the severity band (Critical >=9.0, High 7.0-8.9, Medium 4.0-6.9, Low 0.1-3.9)."},
+			"cwe":              strParam("single best-matching CWE id for the root cause, e.g. CWE-918."),
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -464,6 +467,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				CVSSVector      string          `json:"cvss_vector"`
+				CVSSScore       *float64        `json:"cvss_score"`
+				CWE             string          `json:"cwe"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -504,6 +510,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if quotesJSON, mErr := json.Marshal(a.EvidenceQuotes); mErr == nil {
 				if err := s.m.pg.SetFindingEvidenceQuotes(findingID, string(quotesJSON)); err != nil {
 					log.Printf("[verify] finding %d: could not persist evidence_quotes: %v", findingID, err)
+				}
+			}
+			// Persist CVSS/CWE classification (#6) when the reporter supplied any. Non-fatal.
+			if strings.TrimSpace(a.CVSSVector) != "" || a.CVSSScore != nil || strings.TrimSpace(a.CWE) != "" {
+				score := 0.0
+				if a.CVSSScore != nil {
+					score = *a.CVSSScore
+				}
+				if err := s.m.pg.SetFindingClassification(findingID, a.CVSSVector, score, a.CWE); err != nil {
+					log.Printf("[report] finding %d: could not persist classification: %v", findingID, err)
 				}
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)

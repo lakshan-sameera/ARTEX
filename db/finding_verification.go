@@ -92,3 +92,25 @@ func (d *DB) GetFindingEvidenceQuotes(findingID int64) ([]string, error) {
 	}
 	return out, nil
 }
+
+// SetFindingClassification stores the CVSS v3.1 base vector/score and the CWE id
+// on the standalone findings row (#6, bounty-grade reporting). The score is
+// validated to the 0-10 CVSS range; empty vector/cwe are allowed (optional).
+func (d *DB) SetFindingClassification(findingID int64, cvssVector string, cvssScore float64, cwe string) error {
+	if cvssScore < 0 || cvssScore > 10 {
+		return fmt.Errorf("invalid cvss_score %v (want 0-10)", cvssScore)
+	}
+	res, err := d.Exec(`UPDATE findings SET cvss_vector=$2, cvss_score=$3, cwe=$4 WHERE id=$1`,
+		findingID, strings.TrimSpace(cvssVector), cvssScore, strings.TrimSpace(cwe))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrFindingNotFound
+	}
+	return nil
+}

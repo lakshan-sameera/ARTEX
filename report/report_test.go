@@ -340,11 +340,14 @@ func TestFindingsCSVNeutralizesFormulas(t *testing.T) {
 		t.Fatalf("rows=%d, want header+1", len(records))
 	}
 	row := records[1]
+	// Column layout after #6 inserted CVSS Score / CVSS Vector / CWE between
+	// Severity and Status: ID,Name,Class,Severity,CVSS Score,CVSS Vector,CWE,
+	// Status,Report Stage,Task,Found At,Summary,... — so Task is col 9, Summary col 11.
 	want := map[int]string{
-		1: `'=HYPERLINK("http://evil.example/x","x")`,
-		2: `'+cmd`,
-		6: `'@SUM(1+1)`,
-		8: `'-2+3`,
+		1:  `'=HYPERLINK("http://evil.example/x","x")`,
+		2:  `'+cmd`,
+		9:  `'@SUM(1+1)`,
+		11: `'-2+3`,
 	}
 	for i, prefix := range want {
 		if row[i] != prefix {
