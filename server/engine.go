@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -355,6 +356,15 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
+
+	// Drop the task's stateful HTTP sessions (cookie jars, bearer/CSRF tokens)
+	// now that the task is permanently stopped, so an authenticated session can
+	// never outlive its task or be inherited by a later task that reuses the id.
+	// Sessions are keyed on the numeric task id (see agent.RunInfo.TaskID, which
+	// is strconv.ParseInt(Task.ID)); a non-numeric id simply has no sessions.
+	if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
+		traffic.ClearTaskSessions(n)
+	}
 }
 
 // cancelExec cancels a task's current per-task exec context (any in-flight

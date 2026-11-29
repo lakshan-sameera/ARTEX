@@ -799,7 +799,16 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	// Session-carrying request layer (enhancement #1): the live recording proxy
+	// (*traffic.Traffic) satisfies agent.SessionRequester, so the exploitation
+	// worker gets http_session_* tools that keep cookies/auth/CSRF across a chain
+	// and tunnel authenticated POSTs through SSRF. nil traffic -> tools self-report
+	// unavailable (kept as a true nil interface so the nil check works).
+	var sessReq agent.SessionRequester
+	if s.m.traffic != nil {
+		sessReq = s.m.traffic
+	}
+	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"), agent.NewSessionTools(sessReq)...)
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
