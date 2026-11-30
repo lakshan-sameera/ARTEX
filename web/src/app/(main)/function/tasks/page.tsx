@@ -330,6 +330,9 @@ export default function TasksPage() {
   const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
   const [batchControlling, setBatchControlling] = React.useState<"pause" | "resume" | null>(null);
   const [movingCategory, setMovingCategory] = React.useState(false);
+  // #7 combined multi-task report: whether to collapse same-issue recurrences, and an in-flight guard.
+  const [combinedDedupe, setCombinedDedupe] = React.useState(true);
+  const [combinedExporting, setCombinedExporting] = React.useState(false);
 
   React.useEffect(() => {
     const raw = getLocalStorageValue(TASK_FILTER_PREFERENCE_KEY);
@@ -702,6 +705,21 @@ export default function TasksPage() {
   );
 
   const selectedTasks = React.useMemo(() => tasks.filter((task) => selectedIds.has(task.id)), [tasks, selectedIds]);
+  // #7: download a combined report (exec summary + merged findings) for the selected tasks.
+  const runCombinedExport = React.useCallback(
+    async (format: "md" | "csv") => {
+      if (selectedIds.size === 0 || combinedExporting) return;
+      setCombinedExporting(true);
+      try {
+        await api.combinedExport({ taskIds: [...selectedIds], format, dedupe: combinedDedupe });
+      } catch (e) {
+        toast.error(t("Export failed: {error}", { error: (e as Error).message }));
+      } finally {
+        setCombinedExporting(false);
+      }
+    },
+    [selectedIds, combinedExporting, combinedDedupe],
+  );
   const pausableTaskIDs = React.useMemo(
     () => selectedTasks.filter((task) => taskControlAction(task.status) === "pause").map((task) => task.id),
     [selectedTasks],
@@ -943,6 +961,31 @@ export default function TasksPage() {
                     onMove={moveSelectedTasksCategory}
                   />
                   <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
+                  {/* #7 combined multi-task report */}
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <Checkbox
+                      checked={combinedDedupe}
+                      onCheckedChange={(v) => setCombinedDedupe(v === true)}
+                    />
+                    {t("Dedupe recurrences")}
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={combinedExporting}
+                    onClick={() => void runCombinedExport("md")}
+                  >
+                    {combinedExporting && <Spinner data-icon="inline-start" />}
+                    {t("Combined report")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={combinedExporting}
+                    onClick={() => void runCombinedExport("csv")}
+                  >
+                    {t("CSV")}
+                  </Button>
                 </>
               )}
               <ConcurrencySettingsDialog />

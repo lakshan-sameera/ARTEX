@@ -456,6 +456,39 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Pla
 }
 
 // GetTask returns one alive task (nil if not found/deleted).
+// TaskMeta is the light task header the combined multi-task report (#7) needs:
+// id, a display target (task name if set, else its goal), creation time and status.
+type TaskMeta struct {
+	ID        int64     `json:"id"`
+	Target    string    `json:"target"`
+	CreatedAt time.Time `json:"created_at"`
+	Status    string    `json:"status"`
+}
+
+// GetTasksMeta returns the light headers for the given task ids, ordered by id.
+// Deleted or unknown ids are simply absent from the result. An empty id list
+// yields an empty slice with no query.
+func (d *DB) GetTasksMeta(taskIDs []int64) ([]TaskMeta, error) {
+	out := []TaskMeta{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`SELECT id, COALESCE(NULLIF(name, ''), goal, '') AS target, created_at, COALESCE(status, '')
+		FROM tasks WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL ORDER BY id`, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m TaskMeta
+		if err := rows.Scan(&m.ID, &m.Target, &m.CreatedAt, &m.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) GetTask(id int64) (*Task, error) {
 	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id))
 	if err != nil {

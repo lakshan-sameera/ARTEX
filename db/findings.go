@@ -633,6 +633,41 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	return out, rows.Err()
 }
 
+// ListFindingsForTasks returns the findings of the given tasks for the combined
+// multi-task report (#7), ordered by task id then severity (desc) then time.
+// Same columns and scan as ListFindingsForExport (includes the CVSS/CWE
+// classification and the detailed report body); it returns values rather than
+// pointers. An empty id list yields an empty slice, no query.
+func (d *DB) ListFindingsForTasks(taskIDs []int64) ([]DBFinding, error) {
+	out := []DBFinding{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	cols := findingSelectCols + `, COALESCE(f.report, '')`
+	q := `SELECT ` + cols + `
+		FROM findings f
+		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.task_id = ANY($1::bigint[])
+		ORDER BY f.task_id, CASE f.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC, f.created_at DESC`
+	rows, err := d.Query(q, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f DBFinding
+		var aidsJSON string
+		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.CVSSVector, &f.CVSSScore, &f.CWE, &f.TrafficCount, &f.Report); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // FindingStats is the whole-table aggregate powering the findings page's stat
 // cards and vuln-class filter — computed server-side so it stays exact
 // regardless of pagination.

@@ -660,6 +660,32 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+  // combinedExport downloads a combined multi-task report (#7: exec summary +
+  // merged findings across several tasks) as Markdown or CSV. dedupe defaults on.
+  combinedExport: async (opts: { taskIds: string[]; format: "md" | "csv"; dedupe?: boolean }) => {
+    const p = new URLSearchParams({
+      task_ids: (opts.taskIds ?? []).join(","),
+      format: opts.format,
+      dedupe: (opts.dedupe ?? true) ? "true" : "false",
+    });
+    const token = getToken();
+    const r = await fetch(`/api/exploration/findings/combined-export?${p.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(t("Export failed: {error}", { error: r.status }));
+    const blob = await r.blob();
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const filename = m?.[1] ?? `artex-combined-report`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   getFinding: (id: string, contextTaskId?: string) =>
     get<Finding>(
       `/exploration/findings/${id}${contextTaskId ? `?context_task=${encodeURIComponent(contextTaskId)}` : ""}`,
